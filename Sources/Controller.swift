@@ -33,8 +33,10 @@ final class Controller: ObservableObject {
     }
     @Published var mappings = EdgeMappings() {
         didSet {
+            guard mappings != oldValue else { return }
+            gesture.mappingsChanged()
+            cursor.active = false
             mappings.save(to: defaults)
-            resetGesture()
             lastAction = nil
         }
     }
@@ -142,7 +144,8 @@ final class Controller: ObservableObject {
         }
         if lastFrame > 0 && now - lastFrame > 0.25 {
             lastFrame = 0
-            resetGesture()
+            gesture.expireInactiveGesture()
+            cursor.active = false
         }
     }
 

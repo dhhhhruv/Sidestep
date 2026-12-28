@@ -305,11 +305,51 @@ do {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     defaults.set("Media tracks", forKey: "bottom")
+    defaults.set("Volume", forKey: "top")
     var mappings = EdgeMappings(defaults: defaults)
     precondition(mappings[.bottom] == .tracks && mappings[.left] == .display)
+    precondition(mappings[.top] == .volume)
     mappings[.left] = .tracks
     mappings[.right] = .off
     mappings.save(to: defaults)
     let restored = EdgeMappings(defaults: defaults)
-    for edge in Edge.allCases { precondition(restored[edge] == mappings[edge]) }
+    precondition(restored == mappings)
+    precondition(defaults.dictionary(forKey: "edgeMappings")?.count == Edge.allCases.count)
+    precondition(defaults.object(forKey: "left") == nil)
+    EdgeMappings().save(to: defaults)
+    precondition(EdgeMappings(defaults: defaults) == EdgeMappings())
+    precondition(defaults.string(forKey: "bottom") == "Media tracks")
+}
+
+// Reassign before or after a slide has begun. Only a new contact may use the new action.
+for sliding in [false, true] {
+    var mappings = EdgeMappings()
+    var engine = GestureEngine()
+    func touch(_ y: Double, count: Int = 1) -> GestureAction? {
+        let frame = TouchFrame(device: 1, count: count, finger: 1, x: 0.02, y: y, time: y)
+        return engine.receive(frame, width: 0.09, mappings: mappings, canStart: true, muteEnabled: true)
+    }
+    expect(touch(0.1), nil)
+    if sliding { expect(touch(0.2), .step(.display, 2)) }
+    mappings[.left] = .keyboard
+    engine.mappingsChanged()
+    precondition(!engine.isSliding)
+    expect(touch(0.3), nil)
+    expect(touch(0.4), nil)
+    engine.expireInactiveGesture()
+    expect(touch(0.7), nil)
+    expect(touch(0.8), nil)
+    expect(touch(0.81, count: 0), nil)
+    expect(touch(0.82), nil)
+    expect(touch(0.92), .step(.keyboard, 2))
+}
+
+do {
+    var engine = GestureEngine()
+    engine.mappingsChanged()
+    for y in [0.2, 0.3] {
+        let frame = TouchFrame(device: 1, count: 1, finger: 1, x: 0.98, y: y, time: y)
+        let action = engine.receive(frame, width: 0.09, mappings: EdgeMappings(), canStart: true, muteEnabled: true)
+        expect(action, y == 0.2 ? nil : .step(.volume, 2))
+    }
 }

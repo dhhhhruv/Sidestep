@@ -17,16 +17,19 @@ enum EdgeAction: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-struct EdgeMappings {
+struct EdgeMappings: Equatable {
+    private static let storageKey = "edgeMappings"
     private var values: [Edge: EdgeAction] = [
         .left: .display, .right: .volume, .top: .keyboard, .bottom: .youtube
     ]
 
     init(defaults: UserDefaults? = nil) {
         guard let defaults else { return }
+        // Read legacy per-edge preferences only until a complete layout is saved.
+        let saved = defaults.dictionary(forKey: Self.storageKey)
         for edge in Edge.allCases {
-            // Reuse the original bottom preference for existing installations.
-            if let name = defaults.string(forKey: edge.rawValue), let action = EdgeAction(rawValue: name) {
+            let name = saved == nil ? defaults.string(forKey: edge.rawValue) : saved?[edge.rawValue] as? String
+            if let name, let action = EdgeAction(rawValue: name) {
                 values[edge] = action
             }
         }
@@ -38,7 +41,8 @@ struct EdgeMappings {
     }
 
     func save(to defaults: UserDefaults) {
-        for edge in Edge.allCases { defaults.set(self[edge].rawValue, forKey: edge.rawValue) }
+        let layout = Dictionary(uniqueKeysWithValues: Edge.allCases.map { ($0.rawValue, self[$0].rawValue) })
+        defaults.set(layout, forKey: Self.storageKey)
     }
 
     var usesYouTube: Bool { values.values.contains(.youtube) }
@@ -82,6 +86,17 @@ struct GestureEngine {
     mutating func cancel() {
         state = .waitForLift
         cornerTap = nil
+    }
+
+    mutating func mappingsChanged() {
+        cornerTap = nil
+        if case .tracking = state { cancel() }
+    }
+
+    mutating func expireInactiveGesture() {
+        // A pause in touch frames does not establish that the finger lifted.
+        if case .waitForLift = state { return }
+        reset()
     }
 
     mutating func reset() {
