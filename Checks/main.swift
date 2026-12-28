@@ -280,3 +280,42 @@ do {
     let relaunch = try probe()
     precondition(relaunch == 0, "Lock prevented relaunch")
 }
+
+// Simulate AppKit launch transitions without touching a running Sidestep.
+do {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let starting = LaunchPeer(pid: 101, ready: false)
+    let running = LaunchPeer(pid: 101, ready: true)
+
+    func check(_ snapshots: [[LaunchPeer]], success: Bool = true, starts: Bool,
+               events: [String], holding: Bool = false) throws {
+        var index = 0
+        var calls = [String]()
+        var owner = holding ? try InstanceLock(at: url) : nil
+        precondition(!holding || owner != nil)
+        let result = try acquireForLaunch(at: url, peers: { snapshots[index] }, reopen: { pid in
+            precondition(pid == running.pid)
+            calls.append("reopen")
+            return success
+        }, fallback: { pid in
+            precondition(pid == running.pid)
+            calls.append("fallback")
+        }, refresh: {
+            index = min(index + 1, snapshots.count - 1)
+            if snapshots[index].isEmpty { owner = nil }
+        })
+        withExtendedLifetime(owner) {
+            precondition((result != nil) == starts && calls == events, "Unexpected launch outcome: \(calls)")
+        }
+    }
+
+    try check([[starting], [running]], starts: false, events: ["reopen"])
+    try check([[starting]], starts: false, events: [])
+    try check([[starting], []], starts: true, events: [])
+    try check([[starting]], starts: false, events: [], holding: true)
+    try check([[running], []], starts: true, events: ["reopen"], holding: true)
+    try check([[running], []], success: false, starts: true, events: ["reopen"])
+    try check([[running]], success: false, starts: false, events: ["reopen", "fallback"])
+    try check([[running], [running], []], success: false, starts: true, events: ["reopen", "fallback"])
+}

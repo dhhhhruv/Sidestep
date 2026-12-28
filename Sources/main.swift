@@ -74,29 +74,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private func reopenControls(_ pid: pid_t) -> Bool {
+    let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
+                                       eventID: AEEventID(kAEReopenApplication),
+                                       targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
+                                       returnID: AEReturnID(kAutoGenerateReturnID),
+                                       transactionID: AETransactionID(kAnyTransactionID))
+    do {
+        let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 1)
+        return (reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber))?.int32Value ?? 0) == 0
+    } catch {
+        return false
+    }
+}
+
 private func runApp() throws {
     let app = NSApplication.shared
     let identifier = Bundle.main.bundleIdentifier ?? "com.sidestep.trackpad"
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(identifier + ".lock")
-    let lock = try InstanceLock(at: url)
-
-    // Older versions don't take the lock. Only redirect to a finished launch
-    // so simultaneous launches cannot both defer to each other.
-    if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
-        .first(where: { $0.processIdentifier != getpid() && $0.isFinishedLaunching && !$0.isTerminated }) {
-        let reopen = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
-                                           eventID: AEEventID(kAEReopenApplication),
-                                           targetDescriptor: NSAppleEventDescriptor(processIdentifier: existing.processIdentifier),
-                                           returnID: AEReturnID(kAutoGenerateReturnID),
-                                           transactionID: AETransactionID(kAnyTransactionID))
-        do {
-            _ = try reopen.sendEvent(options: [.noReply, .neverInteract], timeout: 1)
-        } catch {
-            existing.activate(options: [.activateIgnoringOtherApps])
+    let url = try InstanceLock.location(for: identifier)
+    let lock = try acquireForLaunch(at: url, peers: {
+        NSRunningApplication.runningApplications(withBundleIdentifier: identifier).compactMap {
+            guard $0.processIdentifier != getpid(), !$0.isTerminated else { return nil }
+            return LaunchPeer(pid: $0.processIdentifier, ready: $0.isFinishedLaunching)
         }
-        return
-    }
-
+    }, reopen: reopenControls, fallback: { pid in
+        // Opening the running bundle through Launch Services requests a reopen
+        // even on legacy builds whose controls window has been closed.
+        guard let target = NSRunningApplication(processIdentifier: pid),
+              target.bundleIdentifier == identifier, let bundle = target.bundleURL else { return }
+        NSWorkspace.shared.open(bundle)
+    }, refresh: {
+        // AppKit updates running application properties on the main run loop.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    })
     guard let lock else { return }
     withExtendedLifetime(lock) {
         let delegate = AppDelegate()
